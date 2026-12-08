@@ -10,5 +10,5 @@
   "client": "client.mjs",
   "permissions": ["playback.control" ],
   "preview": "preview.png",
-  "folia": ">=0.8.0",
+  "folia": ">=0.8.0"
 }
