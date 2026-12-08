@@ -8,5 +8,6 @@
   "client": "client.mjs",
   "permissions": [
     "playback.control"
-  ]
+  ],
+  "preview": "preview.png"
 }
