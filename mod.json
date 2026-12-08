@@ -9,7 +9,6 @@
   "bugs":"https://github.com/YNXLDSMJT/folia-black-queue/issues",
   "client": "client.mjs",
   "permissions": ["playback.control" ],
-  "preview": "preview.png"
+  "preview": "preview.png",
   "folia": ">=0.8.0",
-  "contexts": ["main"]
 }
