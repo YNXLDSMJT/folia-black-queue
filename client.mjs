@@ -10,6 +10,7 @@
 // 用到的宿主 API（均来自 src/mods/folium/contract.ts，Folium 稳定接口）：
 //   - folium.registries.homeTabs.register  注册一个首页页签（整页）
 //   - folium.registries.commands.register  注册命令面板命令，用于打开该页
+//   - folium.registries.settingsSections.register  注册模组自己的设置区（设置页里的开关）
 //   - folium.ui.openHomeTab(id)            打开上面注册的首页页签
 //   - folium.playback.getQueue({...})      分页读取整个播放队列（只读，不需权限）
 //   - folium.playback.getState()           读当前正在显示/播放的歌曲（高亮用）
@@ -129,6 +130,18 @@ function isSameSong(a, b) {
 }
 
 // ------------------------------------------------------------
+// 纯函数：歌名显示截断（需求：单个歌名超过 8 个字，后面的字用省略号代替）。
+// 按 Unicode 代码点计数（Array.from），避免把 emoji / 代理对拆开；
+// 恰好 8 字不截断，超过 8 字取前 8 字 + …。完整歌名仍保留在 aria-label 里。
+// ------------------------------------------------------------
+function truncateTitle(title) {
+  const name = title || '';
+  const chars = Array.from(name);
+  if (chars.length <= 8) return name;
+  return chars.slice(0, 8).join('') + '…';
+}
+
+// ------------------------------------------------------------
 // 模组入口。宿主加载 client.mjs 后调用 activate(folium)，
 // 返回值是一个清理函数；模组被禁用/重载/卸载时宿主会调用它，
 // 我们在里面注销注册过的条目（宿主其实也会自动回收 folium.events 的订阅，
@@ -201,9 +214,13 @@ export default function activate(folium) {
           '.bq-heading .bq-heading-count { font-size: 12px; color: #888888; }',
 
           // 滚动区：唯一可以滚的区域，内边距即 --bq-gap（与网格间距同值，整体节奏统一）。
+          // 底部额外留 --bq-bottom-clearance 的内边距：宿主底部播放控制栏（胶囊）是浮在页面之上的，
+          // 页面容器 absolute inset-0 不给它留位，不加这段避让时最后一行歌会被控制栏盖住。
+          // 避让高度在 applyLayout 里按宿主常量估算（展开胶囊 132px + 底部偏移 32px + 16px 安全间隙），
+          // 并写进 CSS 变量；可用高度计算时也会扣掉它，所以「fits 一屏」是避让后的可视区，不会误判溢出。
           // 它自己不设高度（由 flex:1 分配），ResizeObserver 监视的正是它 ——
           // 它的尺寸只由窗口决定，不受字号/列数影响，所以在回调里改字号不会触发回环。
-          '.bq-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--bq-gap, 16px); box-sizing: border-box; }',
+          '.bq-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--bq-gap, 16px) var(--bq-gap, 16px) calc(var(--bq-gap, 16px) + var(--bq-bottom-clearance, 180px)) var(--bq-gap, 16px); box-sizing: border-box; }',
 
           // 列表本体：CSS Grid 多列。列模板不写死（由 JS 按试排结果设置
           // gridTemplateColumns / gridTemplateRows），这里只定间距与行为：
@@ -413,7 +430,7 @@ export default function activate(folium) {
             const titleEl = document.createElement('span');
             titleEl.className = 'bq-title';
             // FoliumSong 契约里 title 恒有值、artist 恒有值（没有时是空串），这里再兜一层底显示。
-            titleEl.textContent = item.song.title || (zh ? '未知歌曲' : 'Unknown song');
+            titleEl.textContent = truncateTitle(item.song.title) || (zh ? '未知歌曲' : 'Unknown song');
 
             const artistEl = document.createElement('span');
             artistEl.className = 'bq-artist';
@@ -427,7 +444,7 @@ export default function activate(folium) {
             btn.appendChild(labelEl);
 
             // 无障碍标签：屏幕阅读器读按钮时会读到「歌名，歌手名」。
-            btn.setAttribute('aria-label', titleEl.textContent + (artistEl.textContent ? '，' + artistEl.textContent : ''));
+            btn.setAttribute('aria-label', (item.song.title || titleEl.textContent) + (artistEl.textContent ? '，' + artistEl.textContent : ''));
 
             // ---- 点击播放（本页面的核心动作）------------------------
             // 用 click 事件：浏览器只对鼠标左键（主键）触发 click，右键是 contextmenu、
@@ -463,7 +480,11 @@ export default function activate(folium) {
           // 可用宽高 = 滚动区内尺寸扣掉上下/左右内边距（内边距恒等于当前 gap）。
           // computeFit 内部试排用的也是同一组数，所以这里的扣除必须与它一致。
           const availW = Math.max(0, scrollEl.clientWidth - gapPx * 2);
-          const availH = Math.max(0, scrollEl.clientHeight - gapPx * 2);
+          const availH = Math.max(0, scrollEl.clientHeight - gapPx * 2 - 180);
+          // 底部播放控制栏浮在页面上：可用高度要再扣掉避让区（与 .bq-scroll 的 padding-bottom 同值），
+          // 否则试排会以为最后一行在一屏内，实际被控制栏盖住。
+          const bottomClearancePx = 180;
+          rootEl.style.setProperty('--bq-bottom-clearance', bottomClearancePx + 'px');
           const fit = computeFit(snapshot.items, availW, availH);
 
           rootEl.style.setProperty('--bq-title-size', fit.fontPx + 'px');
@@ -544,10 +565,14 @@ export default function activate(folium) {
             }
             const labelEl = labelEls[i];
             if (labelEl) {
-              labelEl.classList.toggle('is-current', isCur);
-              labelEl.classList.toggle('is-next', isNext && !isCur);
+                            const showCur = section.settings.get().showCurrentBorder !== false;
+                            const showNext = section.settings.get().showNextBorder !== false;
+                            const showCurFrame = isCur && showCur;
+                            const showNextFrame = isNext && showNext && !isCur;
+                            labelEl.classList.toggle('is-current', showCurFrame);
+                            labelEl.classList.toggle('is-next', showNextFrame);
               // 内联边框兜底：与上面的类名双保险，正在播放=白色框、下一首=浅白色框必然可见。
-              labelEl.style.border = isCur ? '2px solid #ffffff' : (isNext ? '2px solid rgba(255, 255, 255, 0.45)' : '2px solid transparent');
+                            labelEl.style.border = showCurFrame ? '2px solid #ffffff' : (showNextFrame ? '2px solid rgba(255, 255, 255, 0.45)' : '2px solid transparent');
             }
           }
         }
@@ -646,8 +671,52 @@ export default function activate(folium) {
     });
   }
 
-  // 模组启用时先注册一次，首页导航里立刻出现入口。
-  register();
+    // ---- 模组设置区（设置页里的开关）----------------------------------------
+    // 用 settingsSections 注册「纯黑播放队列」的设置项。开关语义：
+    //   - enabled：是否在首页导航里显示「播放队列」页签（关掉时注销页签，页面立即消失并退回原生首页）；
+    //   - showCurrentBorder：正在播放的歌曲是否加白色边框；
+    //   - showNextBorder：下一首歌曲是否加浅白色边框。
+    // 设置变更经 onChange 回调写入下面的 applyEnabled/markCurrent，值变更立刻生效，无需重启。
+    const section = folium.registries.settingsSections.register({
+      id: 'queue-page',
+      label: { 'zh-CN': '纯黑播放队列', en: 'Black Play Queue' },
+      description: { 'zh-CN': '首页「播放队列」页面的开关与边框显示。', en: 'Home Play Queue page toggle and border options.' },
+      settings: [
+        {
+          key: 'enabled',
+          type: 'boolean',
+          label: { 'zh-CN': '启用播放队列页面', en: 'Enable the play queue page' },
+          description: { 'zh-CN': '开启后首页导航出现「播放队列」页签；关闭时页签消失。', en: 'When on, the Play Queue tab appears in home navigation; when off it is removed.' },
+          defaultValue: true,
+        },
+        {
+          key: 'showCurrentBorder',
+          type: 'boolean',
+          label: { 'zh-CN': '正在播放加白色边框', en: 'White border for the playing song' },
+          defaultValue: true,
+        },
+        {
+          key: 'showNextBorder',
+          type: 'boolean',
+          label: { 'zh-CN': '下一首加浅白色边框', en: 'Pale border for the next song' },
+          defaultValue: true,
+        },
+      ],
+    });
+  
+    // 按 enabled 同步页签：开 → register（幂等）；关 → 注销并回到原生首页。
+    const applyEnabled = () => {
+      const on = section.settings.get().enabled !== false;
+      if (on) register();
+      else { handle?.unregister(); handle = null; }
+    };
+    applyEnabled();
+  
+    // 订阅设置变更：开关变化即时生效（页面开关切换页签，边框开关只切换边框类）。
+    const offSettings = section.settings.onChange(() => {
+      applyEnabled();
+      markCurrent();
+    });
 
   // ---- 命令面板入口 ---------------------------------------------------
   // 在命令面板（Ctrl/Cmd+K）里注册一条命令，方便不用鼠标翻页签也能打开本页。
@@ -659,7 +728,11 @@ export default function activate(folium) {
     icon: 'list',
     keywords: ['queue', '播放队列', '纯黑', 'black'],
     run: () => {
-      register();
+            if (section.settings.get().enabled === false) {
+              folium.ui.toast('播放队列页面已在设置中关闭', { type: 'info', durationMs: 1500 });
+              return;
+            }
+            register();
       folium.ui.openHomeTab('queue');
     },
   });
@@ -671,5 +744,7 @@ export default function activate(folium) {
     handle?.unregister();
     handle = null;
     command.unregister();
+        offSettings();
+        section.unregister();
   };
 }
